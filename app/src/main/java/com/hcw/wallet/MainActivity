@@ -1,0 +1,129 @@
+package com.hcw.wallet
+
+import android.os.Bundle
+import android.widget.*
+import androidx.appcompat.app.AppCompatActivity
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
+
+class MainActivity : AppCompatActivity() {
+
+    init {
+        System.loadLibrary("hcw_native")
+    }
+
+    external fun runHcwEngine(command: String, dataDir: String): String
+    private var isMining = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val dataDir = filesDir.absolutePath
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(40, 50, 40, 40)
+        }
+
+        val title = TextView(this).apply {
+            text = "Honest Chain World (HCW)"
+            textSize = 22f
+        }
+
+        val statusBox = TextView(this).apply {
+            text = "Loading Wallet..."
+            textSize = 14f
+            setPadding(0, 25, 0, 25)
+        }
+
+        val inputIp = EditText(this).apply { hint = "Public Server IP" }
+        val btnSync = Button(this).apply { text = "Sync with Public Server" }
+        val btnInfo = Button(this).apply { text = "Refresh Balance & Info" }
+        val btnMine = Button(this).apply { text = "Start Mobile Mining" }
+        val inputAddr = EditText(this).apply { hint = "Receiver Address (hc1...)" }
+        val inputAmt = EditText(this).apply { hint = "Amount (HCW)" }
+        val btnSend = Button(this).apply { text = "Send HCW" }
+
+        layout.addView(title)
+        layout.addView(statusBox)
+        layout.addView(inputIp)
+        layout.addView(btnSync)
+        layout.addView(btnInfo)
+        layout.addView(btnMine)
+        layout.addView(inputAddr)
+        layout.addView(inputAmt)
+        layout.addView(btnSend)
+        setContentView(layout)
+        statusBox.text = runHcwEngine("info", dataDir)
+
+        fun pushLatestBlockToServer(ip: String) {
+            if (ip.isEmpty()) return
+            try {
+                val lines = File(dataDir, "local_chain.dat").readLines()
+                val lastIdx = lines.indexOfLast { it.startsWith("BLOCK|") }
+                if (lastIdx != -1) {
+                    val blockData = lines.subList(lastIdx, lines.size).joinToString("\n") + "\n"
+                    val conn = URL("http://$ip:9333/submit").openConnection() as HttpURLConnection
+                    conn.requestMethod = "POST"
+                    conn.doOutput = true
+                    conn.outputStream.use { it.write(blockData.toByteArray()) }
+                    conn.responseCode
+                }
+            } catch (_: Exception) {}
+        }
+
+        btnSync.setOnClickListener {
+            val ip = inputIp.text.toString().trim()
+            if (ip.isEmpty()) {
+                Toast.makeText(this, "Server IP dalen", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            thread {
+                try {
+                    val data = URL("http://$ip:9333/chain").readText()
+                    if (data.startsWith("BLOCK|")) {
+                        File(dataDir, "local_chain.dat").writeText(data)
+                        val info = runHcwEngine("info", dataDir)
+                        runOnUiThread { statusBox.text = "Synced!\n$info" }
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread { statusBox.text = "Sync Error: ${e.message}" }
+                }
+            }
+        }
+
+        btnInfo.setOnClickListener {
+            statusBox.text = runHcwEngine("info", dataDir)
+        }
+
+        btnMine.setOnClickListener {
+            isMining = !isMining
+            btnMine.text = if (isMining) "Stop Mining" else "Start Mobile Mining"
+            val ip = inputIp.text.toString().trim()
+            if (isMining) {
+                thread {
+                    while (isMining) {
+                        val res = runHcwEngine("mine", dataDir)
+                        pushLatestBlockToServer(ip)
+                        runOnUiThread { statusBox.text = res }
+                        Thread.sleep(2000)
+                    }
+                }
+            }
+        }
+
+        btnSend.setOnClickListener {
+            val to = inputAddr.text.toString().trim()
+            val amt = inputAmt.text.toString().trim()
+            val ip = inputIp.text.toString().trim()
+            if (to.isNotEmpty() && amt.isNotEmpty()) {
+                thread {
+                    val res = runHcwEngine("send $to $amt", dataDir)
+                    pushLatestBlockToServer(ip)
+                    runOnUiThread { statusBox.text = res }
+                }
+            }
+        }
+    }
+}
